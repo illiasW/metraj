@@ -499,17 +499,17 @@ def cap_mm_normalize(deger, uzunluk_carpani=1.0):
 
 
 def metinden_cap_mm_bul(metin):
-    """Donatı ad/tip metninden çap (mm) tahmin eder (örn. 12M, N16, Ø14, D20, 16mm)."""
+    """Donatı ad/tip/referans metninden çap (mm) tahmin eder (örn. 12mm, 12M, N16, Ø14, D20)."""
     if not metin:
         return None
     s = str(metin)
-    # 16mm, 12 mm
-    m = re.search(r"\b(\d{1,2}(?:[.,]5)?)\s*mm\b", s, flags=re.IGNORECASE)
+    # 1) 12mm, 16 mm, 12.5mm
+    m = re.search(r"(\d{1,2}(?:[.,]5)?)\s*mm\b", s, flags=re.IGNORECASE)
     if m:
         val = float(m.group(1).replace(",", "."))
         if 4.0 <= val <= 50.0:
             return val
-    # Ø12, Q12, N16, T16, H12, D16, R10, B12, 12M
+    # 2) Ø12, Q12, N16, T16, H12, D16, R10, B12, 12M
     m = re.search(r"(?:[ØøΦφNTHDRQ]\s*(\d{1,2})\b|\b(\d{1,2})M\b)", s)
     if m:
         val = float(m.group(1) or m.group(2))
@@ -595,7 +595,12 @@ def donatilari_analiz_et(model, hacim_carpani, alan_carpani, uzunluk_carpani, ku
                     if cap_mm is not None:
                         break
             if cap_mm is None:
-                cap_mm = metinden_cap_mm_bul(f"{ad} {bar.Name or ''}")
+                ref_metinler = [ad, getattr(bar, "Name", "") or "", getattr(bar, "ObjectType", "") or ""]
+                for d in (qtolar, psetler):
+                    for p in d.values():
+                        if isinstance(p, dict) and p.get("Reference"):
+                            ref_metinler.append(str(p["Reference"]))
+                cap_mm = metinden_cap_mm_bul(" ".join(ref_metinler))
 
             # Adet (Count / Quantity)
             adet = 1
@@ -647,6 +652,11 @@ def donatilari_analiz_et(model, hacim_carpani, alan_carpani, uzunluk_carpani, ku
 
             if toplam_uzunluk_m is None:
                 bar_len_attr = getattr(bar, "BarLength", None)
+                if bar_len_attr is None:
+                    for p in psetler.values():
+                        if isinstance(p, dict) and p.get("BarLength") is not None:
+                            bar_len_attr = p["BarLength"]
+                            break
                 if bar_len_attr is not None:
                     try:
                         lv = float(bar_len_attr) * uzunluk_carpani
