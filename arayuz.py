@@ -21,3 +21,33 @@ toplam = katlar.sum()
 st.metric("Toplam beton", f"{toplam:.2f} m3")
 st.metric("Maliyet", f"{toplam * fiyat:,.0f} TL")
 st.bar_chart(katlar)
+
+import tempfile
+import ifcopenshell
+import ifcopenshell.util.element as el
+
+st.header("IFC modelinden kolon metrajı")
+yuklenen = st.file_uploader("IFC dosyası yükle", type="ifc")
+
+if yuklenen:
+    with tempfile.NamedTemporaryFile(suffix=".ifc") as gecici:
+        gecici.write(yuklenen.getvalue())
+        gecici.flush()
+        model = ifcopenshell.open(gecici.name)
+
+    satirlar = []
+    for kolon in model.by_type("IfcColumn"):
+        yer = el.get_container(kolon)
+        miktar = el.get_psets(kolon, qtos_only=True)
+        hacimler = [q["NetVolume"] for q in miktar.values() if "NetVolume" in q]
+        satirlar.append({"Kat": yer.Name if yer else "Belirsiz",
+                         "Hacim": hacimler[0] if hacimler else None})
+
+    if satirlar:
+        tablo = pd.DataFrame(satirlar)
+        ozet = tablo.groupby("Kat")["Hacim"].agg(Kolon="size", Beton_m3="sum")
+        st.dataframe(ozet)
+        st.metric("Kolon betonu", f"{ozet['Beton_m3'].sum():.2f} m3")
+        st.metric("Hacmi olmayan kolon", int(tablo["Hacim"].isna().sum()))
+    else:
+        st.warning("Bu modelde kolon yok.")
