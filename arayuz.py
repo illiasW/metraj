@@ -1,3 +1,4 @@
+import io
 import tempfile
 import pandas as pd
 import streamlit as st
@@ -89,3 +90,16 @@ if yuklenen:
                    "Oranı yazılmamış karışık malzemeler 'belirsiz' sayılır.")
     else:
         st.warning("Bu modelde kolon, kiriş ya da döşeme yok.")
+
+    if satirlar:
+        tampon = io.BytesIO()
+        with pd.ExcelWriter(tampon, engine="openpyxl") as yazici:
+            ozet.reset_index().to_excel(yazici, index=False, sheet_name="Metraj")
+            sayfa = yazici.sheets["Metraj"]
+            for harf in "ABCDEF":
+                sayfa.column_dimensions[harf].width = 18
+            for satir in sayfa.iter_rows(min_row=2, min_col=4):
+                for hucre in satir:
+                    hucre.number_format = "0.00"
+        st.download_button("Raporu indir (Excel)", tampon.getvalue(),
+                           file_name="beton_metraji.xlsx")
