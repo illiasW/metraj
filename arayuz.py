@@ -554,6 +554,60 @@ def donati_host_ve_kat_bul(eleman):
     return kat_adi or "Belirsiz", host_tur
 
 
+
+def profil_cap_mm_bul(eleman, uzunluk_carpani=1.0):
+    """IfcReinforcingBarType, HasAssociations (TypeObject) ve Representation (SweptDiskSolid / CircleProfile) üzerinden çap (mm) arar."""
+    # 1) IfcRelDefinesByType üzerinden tip nesnesi
+    try:
+        for rel in getattr(eleman, "IsDefinedBy", []) or []:
+            if rel.is_a("IfcRelDefinesByType"):
+                tip = getattr(rel, "RelatingType", None)
+                if tip is not None:
+                    cap = cap_mm_normalize(getattr(tip, "NominalDiameter", None), uzunluk_carpani)
+                    if cap is not None:
+                        return cap, "Type.NominalDiameter"
+                    # Tip Pset'lerinde çap
+                    for p in (el.get_psets(tip) or {}).values():
+                        if isinstance(p, dict):
+                            for k, v in p.items():
+                                kl = str(k).lower()
+                                if "diameter" in kl or "çap" in kl or "cap" in kl:
+                                    cap = cap_mm_normalize(v, uzunluk_carpani)
+                                    if cap is not None:
+                                        return cap, "Type.Pset"
+                    # Tip adında çap
+                    cap = metinden_cap_mm_bul(getattr(tip, "Name", "") or "")
+                    if cap is not None:
+                        return cap, "Type.Name"
+                    # Tip RepresentationMaps içindeki SweptDiskSolid / CircleProfile
+                    for rep_map in getattr(tip, "RepresentationMaps", []) or []:
+                        mapped = getattr(rep_map, "MappedRepresentation", None)
+                        for item in getattr(mapped, "Items", []) or []:
+                            if item.is_a("IfcSweptDiskSolid"):
+                                r = getattr(item, "Radius", None)
+                                if r is not None:
+                                    cap = cap_mm_normalize(float(r) * 2.0, uzunluk_carpani)
+                                    if cap is not None:
+                                        return cap, "Type.SweptDiskSolid"
+    except Exception:
+        pass
+
+    # 2) Doğrudan eleman Representation içindeki IfcSweptDiskSolid
+    try:
+        rep = getattr(eleman, "Representation", None)
+        for r_item in getattr(rep, "Representations", []) or []:
+            for item in getattr(r_item, "Items", []) or []:
+                if item.is_a("IfcSweptDiskSolid"):
+                    r = getattr(item, "Radius", None)
+                    if r is not None:
+                        cap = cap_mm_normalize(float(r) * 2.0, uzunluk_carpani)
+                        if cap is not None:
+                            return cap, "Geom.SweptDiskSolid"
+    except Exception:
+        pass
+
+    return None, ""
+
 def donatilari_analiz_et(model, hacim_carpani, alan_carpani, uzunluk_carpani, kutle_carpani, geom_mod, geom_ayar):
     """IFC modelindeki IfcReinforcingBar ve IfcReinforcingMesh elemanlarını okuyup ağırlık/çap dökümü çıkarır."""
     donati_satirlari = []
@@ -594,6 +648,7 @@ def donatilari_analiz_et(model, hacim_carpani, alan_carpani, uzunluk_carpani, ku
                                 break
                     if cap_mm is not None:
                         break
+            cap_kaynagi = "NominalDiameter" if cap_mm is not None else ""
             if cap_mm is None:
                 ref_metinler = [ad, getattr(bar, "Name", "") or "", getattr(bar, "ObjectType", "") or ""]
                 for d in (qtolar, psetler):
@@ -601,6 +656,10 @@ def donatilari_analiz_et(model, hacim_carpani, alan_carpani, uzunluk_carpani, ku
                         if isinstance(p, dict) and p.get("Reference"):
                             ref_metinler.append(str(p["Reference"]))
                 cap_mm = metinden_cap_mm_bul(" ".join(ref_metinler))
+                if cap_mm is not None:
+                    cap_kaynagi = "Ad/Referans"
+            if cap_mm is None:
+                cap_mm, cap_kaynagi = profil_cap_mm_bul(bar, uzunluk_carpani)
 
             # Adet (Count / Quantity)
             adet = 1
@@ -761,6 +820,7 @@ def donatilari_analiz_et(model, hacim_carpani, alan_carpani, uzunluk_carpani, ku
                 "Toplam_Uzunluk_m": round(toplam_uzunluk_m, 2) if toplam_uzunluk_m is not None else None,
                 "Kutle_kg": round(kutle_kg, 2) if kutle_kg is not None else None,
                 "Kutle_ton": round(kutle_kg / 1000.0, 4) if kutle_kg is not None else None,
+                "Cap_Kaynagi": cap_kaynagi or "Belirsiz",
                 "Hesap_Kaynagi": kaynak or "Hesaplanamadı",
                 "Eleman_Adi": ad,
             })
