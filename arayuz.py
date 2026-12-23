@@ -851,6 +851,14 @@ def model_analiz_et(
     geom_hacim_sayisi = 0
     geom_kalip_sayisi = 0
 
+    # Döşeme içeren en alt kat: buradaki döşemeler zemine oturuyor kabul edilir
+    doseme_kotlari = []
+    for d in model.by_type("IfcSlab"):
+        kat = el.get_container(d)
+        if eleman_turu(d, "Döşeme")[0] == "Döşeme" and getattr(kat, "Elevation", None) is not None:
+            doseme_kotlari.append(kat.Elevation)
+    en_alt_kot = min(doseme_kotlari, default=None)
+
     for ifc_sinifi, varsayilan_tur in IFC_TURLERI:
         for eleman in model.by_type(ifc_sinifi):
             yer = el.get_container(eleman)
@@ -867,18 +875,25 @@ def model_analiz_et(
             oran, oran_notu = beton_orani(eleman)
             sinif_adi = beton_sinifi_oku(eleman, oran)
 
+            zeminde = tur_adi == "Döşeme" and (
+                getattr(eleman, "PredefinedType", None) == "BASESLAB"
+                or (en_alt_kot is not None and getattr(yer, "Elevation", None) == en_alt_kot)
+            )
+            # Zemine oturan döşemede alt kalıp yok; temel gibi yalnızca kenar hesaplanır
+            kalip_tur = "Temel" if zeminde else tur_adi
+
             kalip_m2 = None
             kalip_kaynagi = ""
             if oran is not None and oran > 0:
                 kalip_m2, kalip_kaynagi = kalip_alani_qto_oku(
-                    qtolar, tur_adi, alan_carpani, uzunluk_carpani, hacim_m3=hacim
+                    qtolar, kalip_tur, alan_carpani, uzunluk_carpani, hacim_m3=hacim
                 )
 
             # Gerektiğinde 3B geometriden yedek hesap
             geom_lazim_hacim = geometri_hacim_yedek and hacim is None
             geom_lazim_kalip = geometri_kalip_yedek and (oran is not None and oran > 0) and kalip_m2 is None
             if geom_lazim_hacim or geom_lazim_kalip:
-                g_hacim, g_kalip = geometriden_hesapla(eleman, tur_adi, geom_mod, geom_ayar)
+                g_hacim, g_kalip = geometriden_hesapla(eleman, kalip_tur, geom_mod, geom_ayar)
                 if geom_lazim_hacim and g_hacim is not None:
                     hacim = g_hacim
                     hacim_kaynagi = "3B Geometri"
@@ -886,7 +901,7 @@ def model_analiz_et(
                     # Hacim yeni geldiyse Qto çevre×kalınlık hesabını tekrar dene
                     if kalip_m2 is None and oran is not None and oran > 0:
                         kalip_m2, kalip_kaynagi = kalip_alani_qto_oku(
-                            qtolar, tur_adi, alan_carpani, uzunluk_carpani, hacim_m3=hacim
+                            qtolar, kalip_tur, alan_carpani, uzunluk_carpani, hacim_m3=hacim
                         )
                 if geom_lazim_kalip and kalip_m2 is None and g_kalip is not None:
                     kalip_m2 = g_kalip
@@ -1487,6 +1502,20 @@ def stil_enjekte_et():
     )
 
 
+def elle_oran_uygula(tablo, girisler):
+    """Belirsiz elemanlara kullanıcının girdiği beton oranını (%) uygular."""
+    df = tablo.copy()
+    for _, g in girisler.dropna(subset=["Beton_%"]).iterrows():
+        oran = float(g["Beton_%"]) / 100.0
+        maske = (tablo["Belirsiz"] > 0) & (tablo["Tür"] == g["Tür"]) & (tablo["Eleman_Adi"] == g["Eleman_Adi"])
+        df.loc[maske, "Beton"] = df.loc[maske, "Hacim"] * oran
+        df.loc[maske, "Disi"] = df.loc[maske, "Hacim"] * (1.0 - oran)
+        df.loc[maske, "Belirsiz"] = 0.0
+        if oran == 0:
+            df.loc[maske, "Beton_Sinifi"] = "Beton Dışı"
+    return df
+
+
 # ===================== STREAMLIT ARAYÜZ =====================
 
 st.set_page_config(
@@ -1625,6 +1654,35 @@ with ana_sekme1:
         if ham_tablo.empty:
             st.warning("Bu modelde desteklenen yapısal eleman bulunamadı.")
         else:
+            model_tablosu = ham_tablo
+            girisler = pd.DataFrame(columns=["Tür", "Eleman_Adi", "Adet", "Hacim_m3", "Beton_%"])
+            belirsizler = ham_tablo[ham_tablo["Belirsiz"] > 0]
+            if not belirsizler.empty:
+                grup = (
+                    belirsizler.groupby(["Tür", "Eleman_Adi"])
+                    .agg(Adet=("Hacim", "size"), Hacim_m3=("Belirsiz", "sum"))
+                    .reset_index()
+                    .sort_values("Hacim_m3", ascending=False)
+                )
+                grup["Beton_%"] = float("nan")
+                with st.expander(f"Belirsiz elemanlara beton oranı gir ({len(grup)} grup)"):
+                    st.caption(
+                        "Boş bırakılan satır belirsiz kalır. 100 = tamamı beton, 0 = beton değil. "
+                        "Elle girilen hacimlere kalıp alanı eklenmez."
+                    )
+                    girisler = st.data_editor(
+                        grup,
+                        key=f"oran_{yuklenen.name}",
+                        hide_index=True,
+                        disabled=["Tür", "Eleman_Adi", "Adet", "Hacim_m3"],
+                        column_config={
+                            "Hacim_m3": st.column_config.NumberColumn("Hacim (m³)", format="%.2f"),
+                            "Beton_%": st.column_config.NumberColumn("Beton (%)", min_value=0, max_value=100),
+                        },
+                    )
+                ham_tablo = elle_oran_uygula(model_tablosu, girisler)
+            girilenler = girisler.dropna(subset=["Beton_%"])
+
             # Dayanım sınıfı bazlı fiyatlar (Session State uyarısı olmadan senkron)
             beton_siniflari = sorted(
                 [s_ad for s_ad in ham_tablo["Beton_Sinifi"].unique() if s_ad != "Beton Dışı"]
@@ -1839,7 +1897,7 @@ with ana_sekme1:
             else:
                 kontrol_export_df = kontrol_df
 
-            saglik_skoru, saglik_detay = bim_saglik_skoru_hesapla(tablo, kontrol_df)
+            saglik_skoru, saglik_detay = bim_saglik_skoru_hesapla(model_tablosu, kontrol_df)
             skor_sinif = (
                 "bim-pill-ok" if saglik_skoru >= 80 else ("bim-pill-warn" if saglik_skoru >= 50 else "bim-pill-err")
             )
@@ -1848,6 +1906,16 @@ with ana_sekme1:
             excel_verisi = excel_rapor_olustur(
                 ozet, sinif_ozet, kaba_ozet, kontrol_export_df, donati_df, donati_karsilastirma, cap_ozet, cap_kaynak_ozet
             )
+
+            if not girilenler.empty:
+                ek = io.BytesIO(excel_verisi)
+                with pd.ExcelWriter(ek, engine="openpyxl", mode="a") as ey:
+                    girilenler.to_excel(ey, index=False, sheet_name="Elle_Girilenler")
+                    for harf, g in {"A": 16, "B": 45, "C": 10, "D": 14, "E": 12}.items():
+                        ey.sheets["Elle_Girilenler"].column_dimensions[harf].width = g
+                excel_verisi = ek.getvalue()
+                sayfa_sayisi += 1
+                st.info(f"{girilenler['Hacim_m3'].sum():,.2f} m³ için beton oranı elle girildi (modelden değil).")
 
             # Üst Durum & Aksiyon Çubuğu
             bar_sol, bar_sag = st.columns([3.2, 1.3], vertical_alignment="center")
@@ -2043,7 +2111,7 @@ with ana_sekme1:
                     },
                 )
                 st.caption(
-                    "Kalıp hesabı: Perdelerde 2×NetSideArea, döşemelerde NetArea, kolon/kirişlerde OuterSurfaceArea, "
+                    "Kalıp hesabı: Perdelerde 2×NetSideArea, döşemelerde NetArea (zemine oturanlarda yalnızca kenar), kolon/kirişlerde OuterSurfaceArea, "
                     "temellerde yan yüzey (OuterSurfaceArea veya Çevre×Kalınlık) kullanılır. Excel çıktısı her zaman tüm modeli içerir."
                 )
 
