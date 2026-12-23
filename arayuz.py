@@ -381,6 +381,12 @@ def kalip_alani_qto_oku(qtolar, tur_adi, alan_carpani=1.0, uzunluk_carpani=1.0, 
     if tur_adi == "Döşeme":
         val, anahtar = bul(("NetArea", "GrossArea"))
         if val is not None:
+            # Kenar kalıbı: çevre × kalınlık (yalnızca bu alanlardan hesaplanır)
+            olculer = {"q": {k: v for q in qtolar.values() for k, v in q.items()
+                             if k in ("Perimeter", "NetArea", "GrossArea")}}
+            kenar, _ = kalip_alani_qto_oku(olculer, "Temel", alan_carpani, uzunluk_carpani, hacim_m3)
+            if kenar is not None:
+                return val * alan_carpani + kenar, f"{anahtar}+kenar"
             return val * alan_carpani, anahtar
         return None, ""
 
@@ -2145,7 +2151,7 @@ with ana_sekme1:
                     },
                 )
                 st.caption(
-                    "Kalıp hesabı: Perdelerde 2×NetSideArea, döşemelerde NetArea (zemine oturanlarda yalnızca kenar), kolon/kirişlerde OuterSurfaceArea, "
+                    "Kalıp hesabı: Perdelerde 2×NetSideArea, döşemelerde NetArea+kenar (zemine oturanlarda yalnızca kenar), kolon/kirişlerde OuterSurfaceArea, "
                     "temellerde yan yüzey (OuterSurfaceArea veya Çevre×Kalınlık) kullanılır. Excel çıktısı her zaman tüm modeli içerir."
                 )
 
