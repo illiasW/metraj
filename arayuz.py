@@ -1113,7 +1113,7 @@ def bim_saglik_skoru_hesapla(tablo, kontrol_df):
     return skor, detay
 
 
-def excel_rapor_olustur(ozet, sinif_ozet, kaba_ozet, kontrol_df, donati_df, donati_karsilastirma, cap_ozet):
+def excel_rapor_olustur(ozet, sinif_ozet, kaba_ozet, kontrol_df, donati_df, donati_karsilastirma, cap_ozet, cap_kaynak_ozet=None):
     """4 (veya modelde donatı varsa 5) sayfalı biçimlendirilmiş Excel (.xlsx) raporu üretir."""
     tampon = io.BytesIO()
     with pd.ExcelWriter(tampon, engine="openpyxl") as yazici:
@@ -1122,12 +1122,21 @@ def excel_rapor_olustur(ozet, sinif_ozet, kaba_ozet, kontrol_df, donati_df, dona
         kaba_ozet.to_excel(yazici, index=False, sheet_name="Kaba_Yapi_Ozeti")
         if not donati_df.empty:
             donati_karsilastirma.to_excel(yazici, index=False, sheet_name="Donati_Analizi", startrow=0)
+            cap_start = len(donati_karsilastirma) + 3
             cap_ozet.to_excel(
                 yazici,
                 index=False,
                 sheet_name="Donati_Analizi",
-                startrow=len(donati_karsilastirma) + 3,
+                startrow=cap_start,
             )
+            if cap_kaynak_ozet is not None and not cap_kaynak_ozet.empty:
+                kaynak_start = cap_start + len(cap_ozet) + 3
+                cap_kaynak_ozet.to_excel(
+                    yazici,
+                    index=False,
+                    sheet_name="Donati_Analizi",
+                    startrow=kaynak_start,
+                )
         kontrol_df.to_excel(yazici, index=False, sheet_name="Kalite_Kontrol")
 
         kalin = Font(bold=True)
@@ -1220,6 +1229,25 @@ def excel_rapor_olustur(ozet, sinif_ozet, kaba_ozet, kontrol_df, donati_df, dona
                     satir[5].number_format = "#,##0.00"
                     satir[6].number_format = "#,##0.00"
                     satir[7].number_format = "#,##0.000"
+
+                    if cap_kaynak_ozet is not None and not cap_kaynak_ozet.empty:
+                        # pandas to_excel(startrow=kaynak_start) başlığı kaynak_start+1 satırına,
+                        # veri satırlarını kaynak_start+2 .. kaynak_start+1+len(cap_kaynak_ozet) aralığına yazar.
+                        k_baslangic = kaynak_start + 2
+                        k_son = kaynak_start + 1 + len(cap_kaynak_ozet)
+                        k_top = k_son + 1
+                        dsayfa.cell(row=k_top, column=1, value="TOPLAM KAYNAK").font = kalin
+                        for col_idx, col_harf in [(2, "B"), (3, "C"), (4, "D"), (5, "E")]:
+                            dsayfa.cell(
+                                row=k_top,
+                                column=col_idx,
+                                value=f"=SUM({col_harf}{k_baslangic}:{col_harf}{k_son})",
+                            ).font = kalin
+                        for satir in dsayfa.iter_rows(min_row=k_baslangic, max_row=k_top):
+                            satir[1].number_format = "#,##0"
+                            satir[2].number_format = "#,##0"
+                            satir[3].number_format = "#,##0.00"
+                            satir[4].number_format = "#,##0.000"
 
         # 4) Kalite_Kontrol
         ksayfa = yazici.sheets["Kalite_Kontrol"]
@@ -1784,6 +1812,23 @@ with ana_sekme1:
                     ]
                 )
 
+            if not donati_df.empty and "Cap_Kaynagi" in donati_df.columns:
+                cap_kaynak_ozet = (
+                    donati_df.groupby("Cap_Kaynagi")
+                    .agg(
+                        Eleman_Sayisi=("GlobalId", "size"),
+                        Toplam_Cubuk_Adedi=("Adet", "sum"),
+                        Agirlik_kg=("Kutle_kg", "sum"),
+                    )
+                    .reset_index()
+                    .sort_values("Eleman_Sayisi", ascending=False)
+                )
+                cap_kaynak_ozet["Agirlik_ton"] = (cap_kaynak_ozet["Agirlik_kg"] / 1000.0).round(3)
+            else:
+                cap_kaynak_ozet = pd.DataFrame(
+                    columns=["Cap_Kaynagi", "Eleman_Sayisi", "Toplam_Cubuk_Adedi", "Agirlik_kg", "Agirlik_ton"]
+                )
+
             if kontrol_df.empty:
                 kontrol_export_df = pd.DataFrame(
                     columns=[
@@ -1801,7 +1846,7 @@ with ana_sekme1:
             rapor_adi = f"{dosya_koku(yuklenen.name, 'beton_metraji')}_metraj.xlsx"
             sayfa_sayisi = 5 if not donati_df.empty else 4
             excel_verisi = excel_rapor_olustur(
-                ozet, sinif_ozet, kaba_ozet, kontrol_export_df, donati_df, donati_karsilastirma, cap_ozet
+                ozet, sinif_ozet, kaba_ozet, kontrol_export_df, donati_df, donati_karsilastirma, cap_ozet, cap_kaynak_ozet
             )
 
             # Üst Durum & Aksiyon Çubuğu
@@ -2100,6 +2145,21 @@ with ana_sekme1:
                             st.markdown("##### Çap Bazında Ağırlık (kg)")
                             cap_grafik = cap_ozet.groupby("Cap", as_index=False)["Agirlik_kg"].sum()
                             basit_bar_grafik_ciz(cap_grafik, "Cap", "Agirlik_kg", "Çap", "Ağırlık (kg)", renk="#0EA5E9")
+
+                    if not cap_kaynak_ozet.empty:
+                        st.markdown("##### Çap Okuma Kaynağı Özeti")
+                        st.dataframe(
+                            cap_kaynak_ozet,
+                            hide_index=True,
+                            use_container_width=True,
+                            column_config={
+                                "Cap_Kaynagi": st.column_config.TextColumn("Çap Kaynağı"),
+                                "Eleman_Sayisi": st.column_config.NumberColumn("Kayıt", format="%d"),
+                                "Toplam_Cubuk_Adedi": st.column_config.NumberColumn("Çubuk", format="%d"),
+                                "Agirlik_kg": st.column_config.NumberColumn("Ağırlık (kg)", format="%,.2f kg"),
+                                "Agirlik_ton": st.column_config.NumberColumn("Ağırlık (t)", format="%.3f t"),
+                            },
+                        )
 
                     with st.expander(f"Tüm Donatı Kayıtları ve Hesap Kaynağı ({len(donati_df)} eleman)"):
                         st.dataframe(donati_df, hide_index=True, use_container_width=True)
