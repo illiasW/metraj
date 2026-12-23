@@ -3,6 +3,7 @@ import math
 import os
 import re
 import tempfile
+import xml.etree.ElementTree as ET
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -1516,6 +1517,28 @@ def elle_oran_uygula(tablo, girisler):
     return df
 
 
+def fatura_oku(baytlar):
+    """e-Fatura (UBL-TR XML) içinden m³ (MTQ) birimli satırları okur."""
+    kok = ET.fromstring(baytlar)
+    if kok.findtext("{*}DocumentCurrencyCode", "TRY").strip() != "TRY":
+        raise ValueError("fatura TL değil")
+    miktar, tutar = 0.0, 0.0
+    for satir in kok.findall("{*}InvoiceLine"):
+        adet = satir.find("{*}InvoicedQuantity")
+        if adet is not None and adet.get("unitCode") == "MTQ":
+            miktar += float(adet.text)
+            tutar += float(satir.findtext("{*}LineExtensionAmount", "0"))
+    if miktar <= 0:
+        raise ValueError("m³ birimli satır yok")
+    return {
+        "No": kok.findtext("{*}ID", "-"),
+        "Firma": kok.findtext("{*}AccountingSupplierParty/{*}Party/{*}PartyName/{*}Name", "Tedarikçi"),
+        "m3": miktar,
+        "Beton_TL": tutar,
+        "Odenecek_TL": float(kok.findtext("{*}LegalMonetaryTotal/{*}PayableAmount", "0")),
+    }
+
+
 # ===================== STREAMLIT ARAYÜZ =====================
 
 st.set_page_config(
@@ -1538,8 +1561,46 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
-    st.markdown("##### Birim Fiyatlar ve Sipariş")
-    fiyat = st.number_input("Varsayılan beton (TL/m³)", value=3000, min_value=0, step=100)
+    st.markdown("##### 1. Beton fiyatı")
+    st.caption("Aldığın teklifleri gir (KDV hariç). Sayfa yenilenince silinir.")
+    teklifler = st.data_editor(
+        pd.DataFrame({"Firma": pd.Series(dtype="str"), "TL_m3": pd.Series(dtype="float")}),
+        num_rows="dynamic",
+        hide_index=True,
+        key="teklifler",
+        column_config={
+            "Firma": st.column_config.TextColumn("Firma"),
+            "TL_m3": st.column_config.NumberColumn("TL/m³", min_value=0),
+        },
+    ).dropna()
+    teklifler = teklifler[teklifler["Firma"].str.strip() != ""]
+
+    # Faturalar
+    dosyalar = st.file_uploader("e-Fatura yükle (XML)", type="xml", accept_multiple_files=True)
+    faturalar = []
+    for d in dosyalar or []:
+        try:
+            faturalar.append(fatura_oku(d.getvalue()))
+        except (ValueError, TypeError, ET.ParseError) as hata:
+            st.error(f"{d.name}: okunamadı ({hata})")
+    if faturalar:
+        fdf = pd.DataFrame(faturalar).drop_duplicates(["Firma", "No"])
+        st.metric("Faturalardaki beton", f"{fdf['m3'].sum():,.2f} m³")
+        st.metric("Beton tutarı (KDV hariç)", f"{fdf['Beton_TL'].sum():,.0f} TL")
+        st.metric("Fatura ödenecek toplam", f"{fdf['Odenecek_TL'].sum():,.0f} TL")
+        ort = fdf.groupby("Firma", as_index=False)[["m3", "Beton_TL"]].sum()
+        ort["TL_m3"] = ort["Beton_TL"] / ort["m3"]
+        ort["Firma"] = "Fatura ort: " + ort["Firma"]
+        teklifler = pd.concat([teklifler, ort[["Firma", "TL_m3"]]])
+    teklifler = teklifler.drop_duplicates("Firma")
+    teklifler["TL_m3"] = teklifler["TL_m3"].astype(float)
+    secim = st.selectbox("Hesapta kullanılacak fiyat", ["Elle giriş"] + teklifler["Firma"].tolist())
+    if secim == "Elle giriş":
+        fiyat = st.number_input("Beton (TL/m³)", value=3000, min_value=0, step=100)
+    else:
+        fiyat = int(teklifler.loc[teklifler["Firma"] == secim, "TL_m3"].iloc[0])
+        st.caption(f"{secim}: {fiyat:,} TL/m³")
+    st.markdown("##### 2. Sipariş ve diğer birim fiyatlar")
     sc1, sc2 = st.columns(2)
     fire_orani = sc1.number_input("Fire (%)", value=5.0, min_value=0.0, max_value=30.0, step=0.5)
     mikser_kapasitesi = sc2.number_input("Mikser (m³)", value=10.0, min_value=1.0, max_value=20.0, step=0.5)
@@ -1582,17 +1643,8 @@ with st.sidebar:
     st.caption("Desteklenen sınıflar: Kolon, Kiriş, Döşeme, Perde, Temel, Kazık, Donatı (IFC2x3 / IFC4).")
 
 # ---------- ÜST BAŞLIK ----------
-st.markdown(
-    """
-    <div class="hero-box">
-        <p class="hero-title">IFC Beton Metrajı, Kaba Yapı ve BIM Kalite Kontrol</p>
-        <p class="hero-sub">
-            Yapısal IFC modellerinden beton, kalıp ve donatı metrajı çıkarın; yanlış sınıflandırma, eksik hacim ve kompozit katman hatalarını tek ekranda yakalayın.
-        </p>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+st.title("Beton Metrajı")
+st.caption("IFC modelini yükle, metrajı gör, Excel olarak indir. Fiyat ve ayarlar sol menüde.")
 
 ana_sekme1, ana_sekme2, ana_sekme3 = st.tabs([
     "Tek Model Analizi",
@@ -1609,40 +1661,7 @@ with ana_sekme1:
     )
 
     if not yuklenen:
-        k1, k2, k3 = st.columns(3)
-        k1.markdown(
-            """
-            <div class="feature-card">
-                <p class="feature-title">1. Otomatik Kaba Yapı Metrajı</p>
-                <p class="feature-desc">
-                    Kat, eleman türü ve beton dayanım sınıfına göre net hacim, fireli sipariş, transmikser sayısı, kalıp alanı ve donatı tonajını hesaplar.
-                </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        k2.markdown(
-            """
-            <div class="feature-card">
-                <p class="feature-title">2. BIM Model Kalite Kontrolü</p>
-                <p class="feature-desc">
-                    IfcSlab olarak yanlış kayıtlı kazık/temelleri, isimsiz malzemeleri, kompozit katman eksiklerini ve sınıfsız betonları GlobalId bazlı listeler.
-                </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        k3.markdown(
-            """
-            <div class="feature-card">
-                <p class="feature-title">3. Çok Sayfalı Excel Çıktısı</p>
-                <p class="feature-desc">
-                    Dinamik =SUM toplam formülleriyle Metraj, Beton Sınıfı, Kaba Yapı, Donatı Analizi ve Kalite Kontrol sayfalarını tek tıkla indirir.
-                </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        st.info("Başlamak için yukarıdan bir .ifc dosyası yükle.")
     else:
         with st.spinner("IFC modeli çözümleniyor..."):
             ham_tablo, kontrol_df, donati_df, meta = analiz_onbellekli(
@@ -1945,6 +1964,21 @@ with ana_sekme1:
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     type="primary",
                     use_container_width=True,
+                )
+
+            if not teklifler.empty:
+                st.markdown("##### Teklif karşılaştırması (yalnızca fireli beton)")
+                kars = teklifler.copy()
+                kars["Tutar_TL"] = kars["TL_m3"] * toplam_fireli
+                kars["Fark_TL"] = kars["Tutar_TL"] - kars["Tutar_TL"].min()
+                st.dataframe(
+                    kars.sort_values("Tutar_TL"),
+                    hide_index=True,
+                    column_config={
+                        "TL_m3": st.column_config.NumberColumn("TL/m³", format="%.0f"),
+                        "Tutar_TL": st.column_config.NumberColumn("Tutar (TL)", format="%.0f"),
+                        "Fark_TL": st.column_config.NumberColumn("En ucuza fark (TL)", format="%.0f"),
+                    },
                 )
 
             # KPI Kartları (2 satır × 3 çerçeveli kart)
